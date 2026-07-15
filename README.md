@@ -10,6 +10,7 @@ On-chain depository programs for [Layerswap](https://layerswap.io). Each impleme
 |-------|-------|-----------|
 | EVM (Ethereum, Arbitrum, Optimism, Base, Polygon, ...) | Solidity + Foundry | [`evm/`](evm/) |
 | Solana | Rust + Anchor | [`solana/`](solana/) |
+| Stellar | Rust + Soroban SDK | [`stellar/`](stellar/) |
 
 ## Shared Design Principles
 
@@ -24,6 +25,7 @@ On-chain depository programs for [Layerswap](https://layerswap.io). Each impleme
 layerswap-depository/
   evm/          Foundry project — run forge/cast from this directory
   solana/       Anchor program  — run anchor from this directory
+  stellar/      Soroban contract — run cargo/stellar from this directory
   .gitignore
   .gitmodules
 ```
@@ -43,6 +45,13 @@ cd solana
 npm install
 anchor build
 anchor test
+```
+
+**Stellar**
+```bash
+cd stellar
+stellar contract build
+cargo test
 ```
 
 See each subdirectory's `README.md` for full setup, deployment, and management instructions.

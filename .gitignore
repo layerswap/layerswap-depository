@@ -9,6 +9,10 @@ solana/.anchor/
 solana/target/
 solana/node_modules/
 
+# ── Stellar / Soroban ──────────────────────────────────────────────────────────
+stellar/target/
+stellar/**/test_snapshots/
+
 # ── Environment variables ──────────────────────────────────────────────────────
 .env
 .env.*
