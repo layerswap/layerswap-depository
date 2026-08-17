@@ -11,7 +11,6 @@ contract LayerswapDepositoryGasTest is Test {
     LayerswapDepository internal depository;
     ERC20Mock internal token;
 
-    address internal owner = makeAddr("owner");
     address internal receiver = makeAddr("receiver");
     address internal user = makeAddr("user");
 
@@ -19,9 +18,7 @@ contract LayerswapDepositoryGasTest is Test {
     uint256 internal constant AMOUNT = 1 ether;
 
     function setUp() public {
-        address[] memory initial = new address[](1);
-        initial[0] = receiver;
-        depository = new LayerswapDepository(owner, initial);
+        depository = new LayerswapDepository();
 
         token = new ERC20Mock();
         token.mint(user, 1000 ether);
@@ -43,36 +40,19 @@ contract LayerswapDepositoryGasTest is Test {
         depository.depositERC20(ID, address(token), receiver, AMOUNT);
     }
 
-    // ── Whitelist management ─────────────────────────────────────────────────
+    function test_gas_depositERC20_fullAllowance() public {
+        // The full-allowance overload needs an exact approval — the max approval
+        // from setUp would make it attempt to transfer type(uint256).max
+        vm.prank(user);
+        token.approve(address(depository), AMOUNT);
 
-    function test_gas_addToWhitelist() public {
-        address newAddr = makeAddr("new");
-        vm.prank(owner);
-        depository.addToWhitelist(newAddr);
-    }
-
-    function test_gas_removeFromWhitelist() public {
-        vm.prank(owner);
-        depository.removeFromWhitelist(receiver);
-    }
-
-    function test_gas_updateWhitelistedAddress() public {
-        address newAddr = makeAddr("new");
-        vm.prank(owner);
-        depository.updateWhitelistedAddress(receiver, newAddr);
+        vm.prank(user);
+        depository.depositERC20(ID, address(token), receiver);
     }
 
     // ── Deployment cost ──────────────────────────────────────────────────────
 
-    function test_gas_deployment_emptyWhitelist() public {
-        new LayerswapDepository(owner, new address[](0));
-    }
-
-    function test_gas_deployment_10Addresses() public {
-        address[] memory addrs = new address[](10);
-        for (uint256 i; i < 10; ++i) {
-            addrs[i] = address(uint160(uint256(keccak256(abi.encode("addr", i + 1000)))));
-        }
-        new LayerswapDepository(owner, addrs);
+    function test_gas_deployment() public {
+        new LayerswapDepository();
     }
 }

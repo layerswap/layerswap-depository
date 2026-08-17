@@ -1,18 +1,20 @@
 # LayerswapDepository — EVM
 
-A Solidity smart contract that forwards native and ERC20 tokens to whitelisted Layerswap receiver addresses.
+A minimal Solidity contract that forwards native and ERC20 token deposits to a caller-supplied receiver address.
 
 ## Overview
 
-`LayerswapDepository` acts as a secure on-chain entry point for Layerswap bridge orders. It accepts deposits from users and forwards funds immediately to pre-approved (whitelisted) Layerswap solver addresses. The contract never holds funds — all assets are forwarded atomically in the same transaction.
+`LayerswapDepository` acts as an on-chain entry point for Layerswap bridge orders. It accepts deposits from users and forwards funds immediately to the receiver address supplied with the call. The contract never holds funds — all assets are forwarded atomically in the same transaction.
+
+The receiver is not restricted on-chain: the Layerswap backend validates the `receiver` field of the emitted event off-chain and only credits deposits sent to a recognized Layerswap address.
 
 ### Key properties
 
-- **Whitelist-gated** — only pre-approved receiver addresses can receive funds
-- **Dual-asset** — supports both native ETH and any ERC20 token
+- **Deposit-only surface** — exactly three functions: native, ERC20 with amount, ERC20 full allowance
+- **Non-custodial** — contract holds zero balance at all times; funds go straight to the receiver
 - **Order-correlated** — every deposit includes a `bytes32 id` that maps to an off-chain Layerswap order
-- **Pausable** — owner can halt all deposits in an emergency
-- **Non-custodial** — contract holds zero balance at all times
+- **No admin** — no owner, no pause, no configuration; behavior is immutable
+- **Deterministic deployments** — no constructor args, so CREATE2 yields the same address on every chain
 
 ## Files
 
@@ -21,7 +23,7 @@ A Solidity smart contract that forwards native and ERC20 tokens to whitelisted L
 | [`src/LayerswapDepository.sol`](src/LayerswapDepository.sol) | Main contract |
 | [`script/DeployLayerswapDepository.s.sol`](script/DeployLayerswapDepository.s.sol) | Deployment script |
 | [`script/VerifyAllFromBroadcast.ps1`](script/VerifyAllFromBroadcast.ps1) | Batch verification across all Etherscan V2 networks |
-| [`test/LayerswapDepository.t.sol`](test/LayerswapDepository.t.sol) | Unit + fuzz tests (27 tests) |
+| [`test/LayerswapDepository.t.sol`](test/LayerswapDepository.t.sol) | Unit + fuzz tests (16 tests) |
 | [`test/LayerswapDepository.gas.t.sol`](test/LayerswapDepository.gas.t.sol) | Gas benchmarks |
 
 ## Architecture
@@ -29,22 +31,32 @@ A Solidity smart contract that forwards native and ERC20 tokens to whitelisted L
 ```
 User
  │
- ├─ depositNative(id, receiver) ──────► receiver (ETH forwarded instantly)
- │
- └─ depositERC20(id, token, receiver, amount) ──► receiver (ERC20 forwarded instantly)
+ ├─ depositNative(id, receiver) ──────────────────► receiver (ETH forwarded instantly)
+ │                                                      │
+ ├─ depositERC20(id, token, receiver, amount) ────► receiver (ERC20 forwarded instantly)
+ │                                                      │
+ └─ depositERC20(id, token, receiver) ────────────► receiver (entire allowance forwarded)
                                                         │
-                                              emits Deposited(id, token, amount)
+                                      emits Deposited(id, token, receiver, amount)
+                                            (token = address(0) for native deposits)
                                                         │
-                                              Layerswap backend picks up event
-                                              and fulfills the order on dst chain
+                                      Layerswap backend picks up the event, checks the
+                                      receiver, and fulfills the order on the dst chain
 ```
+
+Notes:
+
+- The `Deposited` event has no indexed parameters — all fields are in the data payload.
+- The full-allowance overload forwards `allowance(msg.sender, address(this))`. **Do not use it with infinite (`type(uint256).max`) approvals** — the transfer reverts on insufficient balance. Use the amount overload instead.
+- For fee-on-transfer tokens the event carries the *requested* amount; the receiver may get less.
 
 ## Dependencies
 
-| Library | Version |
-|---------|---------|
-| [OpenZeppelin Contracts](https://github.com/OpenZeppelin/openzeppelin-contracts) | v5.6.1 |
-| [forge-std](https://github.com/foundry-rs/forge-std) | v1.15.0 |
+| Library | Version | Used by |
+|---------|---------|---------|
+| [Solady](https://github.com/Vectorized/solady) | v0.1.26 | Contract (`SafeTransferLib`, `ERC20`) |
+| [OpenZeppelin Contracts](https://github.com/OpenZeppelin/openzeppelin-contracts) | v5.6.1 | Tests only (mock tokens) |
+| [forge-std](https://github.com/foundry-rs/forge-std) | v1.15.0 | Tests + scripts |
 
 ## Setup
 
@@ -71,12 +83,10 @@ cp .env.example .env
 | Variable | Description |
 |----------|-------------|
 | `PRIVATE_KEY` | Deployer wallet private key |
-| `OWNER_ADDRESS` | Contract owner (use a Gnosis Safe on mainnet) |
-| `WHITELISTED_ADDRESSES` | Comma-separated initial whitelist (optional) |
 | `RPC_*` | RPC endpoint per network |
 | `ETHERSCAN_API_KEY` | Unified Etherscan V2 API key (covers all supported networks) |
 | `CONTRACT_ADDRESS` | Deployed contract address (for verification) |
-| `CONSTRUCTOR_ARGS` | ABI-encoded constructor args (for verification) |
+| `CONSTRUCTOR_ARGS` | Leave empty — the contract has no constructor args |
 | `VERIFY_CHAINS` | Comma-separated list of networks to verify on |
 
 ## Build & Test
@@ -107,12 +117,10 @@ forge snapshot --check
 
 | Operation | Gas |
 |-----------|-----|
-| `depositNative` | ~62,500 |
-| `depositERC20` | ~59,100 |
-| `addToWhitelist` | ~65,000 |
-| `removeFromWhitelist` | ~21,100 |
-| `updateWhitelistedAddress` | ~48,900 |
-| Deploy (empty whitelist) | ~789,000 |
+| `depositNative` | ~55,600 |
+| `depositERC20` (amount) | ~52,000 |
+| `depositERC20` (full allowance) | ~55,600 |
+| Deploy | ~216,600 |
 
 ## Deploy
 
@@ -133,7 +141,7 @@ forge script script/DeployLayerswapDepository.s.sol \
 
 ## Batch Verification (all Etherscan V2 networks)
 
-Fill `CONTRACT_ADDRESS`, `CONSTRUCTOR_ARGS`, and `VERIFY_CHAINS` in `.env`, then:
+Fill `CONTRACT_ADDRESS` and `VERIFY_CHAINS` in `.env` (leave `CONSTRUCTOR_ARGS` empty), then:
 
 ```powershell
 .\script\VerifyAllFromBroadcast.ps1
@@ -141,26 +149,23 @@ Fill `CONTRACT_ADDRESS`, `CONSTRUCTOR_ARGS`, and `VERIFY_CHAINS` in `.env`, then
 
 Supports all 71 Etherscan V2 networks with a single unified API key.
 
-## Whitelist Management
+## Depositing via cast
+
+The two `depositERC20` overloads require full function signatures:
 
 ```bash
-# Add a single address
-cast send <CONTRACT> "addToWhitelist(address)" <ADDR> \
+# Native — deposit 1 ETH
+cast send <CONTRACT> "depositNative(bytes32,address)" <ID> <RECEIVER> \
+  --value 1ether --rpc-url mainnet --private-key $PRIVATE_KEY
+
+# ERC20 — exact amount (requires prior approval of the depository)
+cast send <CONTRACT> "depositERC20(bytes32,address,address,uint256)" \
+  <ID> <TOKEN> <RECEIVER> <AMOUNT> \
   --rpc-url mainnet --private-key $PRIVATE_KEY
 
-# Replace an address atomically
-cast send <CONTRACT> "updateWhitelistedAddress(address,address)" <OLD_ADDR> <NEW_ADDR> \
+# ERC20 — forward the entire approved allowance (do not use with infinite approvals)
+cast send <CONTRACT> "depositERC20(bytes32,address,address)" <ID> <TOKEN> <RECEIVER> \
   --rpc-url mainnet --private-key $PRIVATE_KEY
-
-# Remove
-cast send <CONTRACT> "removeFromWhitelist(address)" <ADDR> \
-  --rpc-url mainnet --private-key $PRIVATE_KEY
-
-# View whitelist
-cast call <CONTRACT> "getWhitelistedAddresses()" --rpc-url mainnet
-
-# Emergency pause
-cast send <CONTRACT> "pause()" --rpc-url mainnet --private-key $PRIVATE_KEY
 ```
 
 ## License

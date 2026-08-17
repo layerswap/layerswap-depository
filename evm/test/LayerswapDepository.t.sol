@@ -29,30 +29,37 @@ contract FeeOnTransferToken is ERC20 {
     }
 }
 
+/// @dev Receiver that rejects all native transfers
+contract RevertingReceiver {
+    receive() external payable {
+        revert("no thanks");
+    }
+}
+
+/// @dev Receiver that accepts native transfers
+contract PayableReceiver {
+    receive() external payable {}
+}
+
 contract LayerswapDepositoryTest is Test {
     LayerswapDepository public depository;
     ERC20Mock public token;
 
-    address public owner = makeAddr("owner");
     address public receiver = makeAddr("receiver");
     address public user = makeAddr("user");
-    address public stranger = makeAddr("stranger");
 
     uint256 constant AMOUNT = 1 ether;
     bytes32 constant ID = keccak256("test-order-id");
 
     function setUp() public {
-        address[] memory initial = new address[](1);
-        initial[0] = receiver;
-
-        depository = new LayerswapDepository(owner, initial);
+        depository = new LayerswapDepository();
         token = new ERC20Mock();
 
         token.mint(user, 100 ether);
         vm.deal(user, 100 ether);
     }
 
-    /// @dev Helper: simulate the Diamond approving the depository (as a facet would)
+    /// @dev Helper: approve the depository to spend `caller`'s tokens
     function _approveDepository(address caller, uint256 amount) internal {
         vm.prank(caller);
         token.approve(address(depository), amount);
@@ -66,7 +73,9 @@ contract LayerswapDepositoryTest is Test {
         uint256 balBefore = receiver.balance;
         vm.prank(user);
         depository.depositNative{value: AMOUNT}(ID, receiver);
+
         assertEq(receiver.balance, balBefore + AMOUNT);
+        assertEq(address(depository).balance, 0); // contract never holds funds
     }
 
     function test_depositNative_emitsEvent() public {
@@ -76,29 +85,32 @@ contract LayerswapDepositoryTest is Test {
         depository.depositNative{value: AMOUNT}(ID, receiver);
     }
 
-    function test_depositNative_revertsNotWhitelisted() public {
+    function test_depositNative_zeroValue_succeeds() public {
+        vm.expectEmit(true, true, true, true);
+        emit LayerswapDepository.Deposited(ID, address(0), receiver, 0);
         vm.prank(user);
-        vm.expectRevert(LayerswapDepository.NotWhitelisted.selector);
-        depository.depositNative{value: AMOUNT}(ID, stranger);
-    }
-
-    function test_depositNative_revertsZeroAmount() public {
-        vm.prank(user);
-        vm.expectRevert(LayerswapDepository.ZeroAmount.selector);
         depository.depositNative{value: 0}(ID, receiver);
     }
 
-    function test_depositNative_revertsWhenPaused() public {
-        vm.prank(owner);
-        depository.pause();
+    function test_depositNative_contractReceiver_succeeds() public {
+        PayableReceiver payableReceiver = new PayableReceiver();
 
         vm.prank(user);
-        vm.expectRevert();
-        depository.depositNative{value: AMOUNT}(ID, receiver);
+        depository.depositNative{value: AMOUNT}(ID, address(payableReceiver));
+
+        assertEq(address(payableReceiver).balance, AMOUNT);
+    }
+
+    function test_depositNative_revertingReceiver() public {
+        RevertingReceiver revertingReceiver = new RevertingReceiver();
+
+        vm.prank(user);
+        vm.expectRevert(LayerswapDepository.TransferFailed.selector);
+        depository.depositNative{value: AMOUNT}(ID, address(revertingReceiver));
     }
 
     //////////////////////////////////////////////////////////////
-    //                     depositERC20                         //
+    //                depositERC20 (amount)                     //
     //////////////////////////////////////////////////////////////
 
     function test_depositERC20_success() public {
@@ -121,35 +133,11 @@ contract LayerswapDepositoryTest is Test {
         depository.depositERC20(ID, address(token), receiver, AMOUNT);
     }
 
-    function test_depositERC20_revertsNotWhitelisted() public {
-        _approveDepository(user, AMOUNT);
-
+    function test_depositERC20_zeroAmount_succeeds() public {
+        vm.expectEmit(true, true, true, true);
+        emit LayerswapDepository.Deposited(ID, address(token), receiver, 0);
         vm.prank(user);
-        vm.expectRevert(LayerswapDepository.NotWhitelisted.selector);
-        depository.depositERC20(ID, address(token), stranger, AMOUNT);
-    }
-
-    function test_depositERC20_revertsZeroToken() public {
-        vm.prank(user);
-        vm.expectRevert(LayerswapDepository.ZeroAddress.selector);
-        depository.depositERC20(ID, address(0), receiver, AMOUNT);
-    }
-
-    function test_depositERC20_revertsZeroAmount() public {
-        vm.prank(user);
-        vm.expectRevert(LayerswapDepository.ZeroAmount.selector);
         depository.depositERC20(ID, address(token), receiver, 0);
-    }
-
-    function test_depositERC20_revertsWhenPaused() public {
-        _approveDepository(user, AMOUNT);
-
-        vm.prank(owner);
-        depository.pause();
-
-        vm.prank(user);
-        vm.expectRevert();
-        depository.depositERC20(ID, address(token), receiver, AMOUNT);
     }
 
     function test_depositERC20_revertsWithoutApproval() public {
@@ -160,10 +148,45 @@ contract LayerswapDepositoryTest is Test {
     }
 
     //////////////////////////////////////////////////////////////
+    //              depositERC20 (full allowance)               //
+    //////////////////////////////////////////////////////////////
+
+    function test_depositERC20_fullAllowance_success() public {
+        _approveDepository(user, AMOUNT);
+
+        vm.expectEmit(true, true, true, true);
+        emit LayerswapDepository.Deposited(ID, address(token), receiver, AMOUNT);
+        vm.prank(user);
+        depository.depositERC20(ID, address(token), receiver);
+
+        assertEq(token.balanceOf(receiver), AMOUNT);
+        assertEq(token.allowance(user, address(depository)), 0);
+    }
+
+    function test_depositERC20_fullAllowance_zeroAllowance_transfersZero() public {
+        vm.expectEmit(true, true, true, true);
+        emit LayerswapDepository.Deposited(ID, address(token), receiver, 0);
+        vm.prank(user);
+        depository.depositERC20(ID, address(token), receiver);
+
+        assertEq(token.balanceOf(receiver), 0);
+    }
+
+    function test_depositERC20_fullAllowance_maxAllowance_reverts() public {
+        // Infinite approvals are incompatible with the full-allowance overload:
+        // it attempts to transfer type(uint256).max and reverts on balance
+        _approveDepository(user, type(uint256).max);
+
+        vm.prank(user);
+        vm.expectRevert();
+        depository.depositERC20(ID, address(token), receiver);
+    }
+
+    //////////////////////////////////////////////////////////////
     //              depositERC20 — fee-on-transfer              //
     //////////////////////////////////////////////////////////////
 
-    function test_depositERC20_feeOnTransfer_emitsActualReceived() public {
+    function test_depositERC20_feeOnTransfer_emitsRequestedAmount() public {
         FeeOnTransferToken feeToken = new FeeOnTransferToken(500); // 5% fee
         feeToken.mint(user, 100 ether);
 
@@ -172,149 +195,14 @@ contract LayerswapDepositoryTest is Test {
 
         uint256 expectedReceived = AMOUNT - (AMOUNT * 500) / 10_000; // 0.95 ether
 
+        // The event carries the requested amount; the receiver gets less
         vm.expectEmit(true, true, true, true);
-        emit LayerswapDepository.Deposited(ID, address(feeToken), receiver, expectedReceived);
+        emit LayerswapDepository.Deposited(ID, address(feeToken), receiver, AMOUNT);
         vm.prank(user);
         depository.depositERC20(ID, address(feeToken), receiver, AMOUNT);
 
         assertEq(feeToken.balanceOf(receiver), expectedReceived);
-    }
-
-    function test_depositERC20_feeOnTransfer_balanceDelta() public {
-        FeeOnTransferToken feeToken = new FeeOnTransferToken(1000); // 10% fee
-        feeToken.mint(user, 100 ether);
-
-        vm.prank(user);
-        feeToken.approve(address(depository), AMOUNT);
-
-        uint256 balBefore = feeToken.balanceOf(receiver);
-        vm.prank(user);
-        depository.depositERC20(ID, address(feeToken), receiver, AMOUNT);
-
-        uint256 actualReceived = feeToken.balanceOf(receiver) - balBefore;
-        uint256 expectedReceived = AMOUNT - (AMOUNT * 1000) / 10_000; // 0.9 ether
-        assertEq(actualReceived, expectedReceived);
         assertEq(feeToken.balanceOf(address(depository)), 0);
-    }
-
-    //////////////////////////////////////////////////////////////
-    //                   Whitelist management                   //
-    //////////////////////////////////////////////////////////////
-
-    function test_addToWhitelist() public {
-        vm.prank(owner);
-        depository.addToWhitelist(stranger);
-        assertTrue(depository.isWhitelisted(stranger));
-    }
-
-    function test_addToWhitelist_revertsZeroAddress() public {
-        vm.prank(owner);
-        vm.expectRevert(LayerswapDepository.ZeroAddress.selector);
-        depository.addToWhitelist(address(0));
-    }
-
-    function test_addToWhitelist_revertsAlreadyWhitelisted() public {
-        vm.prank(owner);
-        vm.expectRevert(LayerswapDepository.AlreadyWhitelisted.selector);
-        depository.addToWhitelist(receiver);
-    }
-
-    function test_removeFromWhitelist() public {
-        vm.prank(owner);
-        depository.removeFromWhitelist(receiver);
-        assertFalse(depository.isWhitelisted(receiver));
-    }
-
-    function test_removeFromWhitelist_revertsNotWhitelisted() public {
-        vm.prank(owner);
-        vm.expectRevert(LayerswapDepository.NotWhitelisted.selector);
-        depository.removeFromWhitelist(stranger);
-    }
-
-    function test_updateWhitelistedAddress() public {
-        vm.prank(owner);
-        depository.updateWhitelistedAddress(receiver, stranger);
-
-        assertFalse(depository.isWhitelisted(receiver));
-        assertTrue(depository.isWhitelisted(stranger));
-
-        address[] memory addrs = depository.getWhitelistedAddresses();
-        assertEq(addrs.length, 1);
-        assertEq(addrs[0], stranger);
-    }
-
-    function test_updateWhitelistedAddress_revertsOldNotWhitelisted() public {
-        vm.prank(owner);
-        vm.expectRevert(LayerswapDepository.NotWhitelisted.selector);
-        depository.updateWhitelistedAddress(stranger, makeAddr("new"));
-    }
-
-    function test_updateWhitelistedAddress_revertsNewZeroAddress() public {
-        vm.prank(owner);
-        vm.expectRevert(LayerswapDepository.ZeroAddress.selector);
-        depository.updateWhitelistedAddress(receiver, address(0));
-    }
-
-    function test_updateWhitelistedAddress_revertsNewAlreadyWhitelisted() public {
-        address second = makeAddr("second");
-        vm.prank(owner);
-        depository.addToWhitelist(second);
-
-        vm.prank(owner);
-        vm.expectRevert(LayerswapDepository.AlreadyWhitelisted.selector);
-        depository.updateWhitelistedAddress(receiver, second);
-    }
-
-    function test_updateWhitelistedAddress_revertsSameAddress() public {
-        vm.prank(owner);
-        vm.expectRevert(LayerswapDepository.SameAddress.selector);
-        depository.updateWhitelistedAddress(receiver, receiver);
-    }
-
-    function test_updateWhitelistedAddress_revertsNewIsContractSelf() public {
-        vm.prank(owner);
-        vm.expectRevert(LayerswapDepository.InvalidReceiver.selector);
-        depository.updateWhitelistedAddress(receiver, address(depository));
-    }
-
-    function test_getWhitelistedAddresses() public view {
-        address[] memory addrs = depository.getWhitelistedAddresses();
-        assertEq(addrs.length, 1);
-        assertEq(addrs[0], receiver);
-    }
-
-    //////////////////////////////////////////////////////////////
-    //                    Access control                        //
-    //////////////////////////////////////////////////////////////
-
-    function test_onlyOwnerCanManageWhitelist() public {
-        vm.prank(stranger);
-        vm.expectRevert();
-        depository.addToWhitelist(makeAddr("x"));
-
-        vm.prank(stranger);
-        vm.expectRevert();
-        depository.removeFromWhitelist(receiver);
-
-        vm.prank(stranger);
-        vm.expectRevert();
-        depository.updateWhitelistedAddress(receiver, makeAddr("x"));
-    }
-
-    function test_onlyOwnerCanPauseUnpause() public {
-        vm.prank(stranger);
-        vm.expectRevert();
-        depository.pause();
-
-        vm.prank(owner);
-        depository.pause();
-
-        vm.prank(stranger);
-        vm.expectRevert();
-        depository.unpause();
-
-        vm.prank(owner);
-        depository.unpause();
     }
 
     //////////////////////////////////////////////////////////////
@@ -322,25 +210,41 @@ contract LayerswapDepositoryTest is Test {
     //////////////////////////////////////////////////////////////
 
     function testFuzz_depositNative(bytes32 id, uint256 amount) public {
-        amount = bound(amount, 1, 100 ether);
+        amount = bound(amount, 0, 100 ether);
         vm.deal(user, amount);
 
         uint256 balBefore = receiver.balance;
         vm.prank(user);
         depository.depositNative{value: amount}(id, receiver);
+
         assertEq(receiver.balance, balBefore + amount);
+        assertEq(address(depository).balance, 0);
     }
 
     function testFuzz_depositERC20(bytes32 id, uint256 amount) public {
-        amount = bound(amount, 1, 100 ether);
+        amount = bound(amount, 0, 100 ether);
         token.mint(user, amount);
 
-        vm.prank(user);
-        token.approve(address(depository), amount);
+        _approveDepository(user, amount);
 
         uint256 balBefore = token.balanceOf(receiver);
         vm.prank(user);
         depository.depositERC20(id, address(token), receiver, amount);
+
         assertEq(token.balanceOf(receiver), balBefore + amount);
+        assertEq(token.balanceOf(address(depository)), 0);
+    }
+
+    function testFuzz_depositERC20_fullAllowance(bytes32 id, uint256 amount) public {
+        amount = bound(amount, 0, 100 ether);
+
+        _approveDepository(user, amount);
+
+        uint256 balBefore = token.balanceOf(receiver);
+        vm.prank(user);
+        depository.depositERC20(id, address(token), receiver);
+
+        assertEq(token.balanceOf(receiver), balBefore + amount);
+        assertEq(token.allowance(user, address(depository)), 0);
     }
 }

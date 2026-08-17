@@ -1,6 +1,6 @@
 # Layerswap Depository
 
-On-chain depository programs for [Layerswap](https://layerswap.io). Each implementation accepts deposits from users, forwards funds immediately to whitelisted Layerswap solver addresses, and emits an order-correlated event for the Layerswap backend.
+On-chain depository programs for [Layerswap](https://layerswap.io). Each implementation accepts deposits from users, forwards funds immediately to a Layerswap receiver address, and emits an order-correlated event for the Layerswap backend.
 
 **Non-custodial** — no implementation holds funds. All transfers are atomic.
 
@@ -13,10 +13,10 @@ On-chain depository programs for [Layerswap](https://layerswap.io). Each impleme
 
 ## Shared Design Principles
 
-- **Whitelist-gated** — only pre-approved receiver addresses can receive funds
+- **Non-custodial forwarding** — deposits are forwarded to the receiver atomically; contracts hold no balance
 - **Order-correlated** — every deposit carries a unique `id` that maps to an off-chain Layerswap order
-- **Pausable** — authority can halt all deposits in an emergency
-- **Two-step ownership** — ownership transfer requires acceptance by the new owner
+
+Implementation-specific behavior (receiver validation, admin controls) is documented in each subdirectory's `README.md`. The EVM contract is deposit-only with no admin surface — the backend validates the event's `receiver` off-chain; the Solana program uses an on-chain whitelist with pause and two-step ownership.
 
 ## Repository Layout
 
